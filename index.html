@@ -3,21 +3,34 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Project Tracker</title>
+  <title>Tasky</title>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
-    body {
-      margin: 0;
-      padding: 0;
-      background: #0a0f1a;
-      color: #e2e8f0;
-      font-family: 'IBM Plex Mono', 'Courier New', monospace;
+    body { margin: 0; padding: 0; background: #1b1e20; color: #eff0f1; font-family: 'IBM Plex Mono', 'Courier New', monospace; }
+    * { box-sizing: border-box; }
+
+    @keyframes completePop {
+      0%   { background: transparent; box-shadow: none; }
+      20%  { background: #1c3a1c; box-shadow: inset 0 0 0 1px #55a649; }
+      60%  { background: #1c3a1c; box-shadow: inset 0 0 0 1px #55a649; }
+      100% { background: transparent; box-shadow: none; }
     }
-    * {
-      box-sizing: border-box;
+    .task-completing {
+      animation: completePop 0.55s ease forwards;
+      pointer-events: none;
+    }
+
+    @keyframes cardItemFade {
+      0%   { opacity: 1; background: transparent; }
+      30%  { opacity: 1; background: #1c3a1c; }
+      100% { opacity: 0; background: #1c3a1c; }
+    }
+    .card-completing {
+      animation: cardItemFade 0.5s ease forwards;
+      pointer-events: none;
     }
   </style>
 </head>
@@ -28,19 +41,15 @@
     const { useState, useEffect, useRef } = React;
 
     const STATUS_CONFIG = {
-      todo: { label: "To Do", color: "#94a3b8", bg: "#1e293b" },
-      inprogress: { label: "In Progress", color: "#f59e0b", bg: "#2d1f00" },
-      waiting: { label: "Waiting", color: "#818cf8", bg: "#1e1b4b" },
-      done: { label: "Done", color: "#34d399", bg: "#052e16" },
+      now:   { label: "Now",   color: "#55a649", bg: "#172514", border: "#2e4a2a" },
+      later: { label: "Later", color: "#9b59b6", bg: "#1e1430", border: "#3d2060" },
+      done:  { label: "Done",  color: "#7f8c8d", bg: "#1e2124", border: "#343c44" },
     };
+    const STATUS_KEYS = ["now", "later", "done"];
 
-    const STORAGE_KEY = "task-tracker-data";
-
-    function parseNote(text) {
-      const trackingMatch = text.match(/\(tracking[:\s]+([A-Z0-9-]+)\)/i);
-      const tracking = trackingMatch ? trackingMatch[1] : null;
-      const clean = tracking ? text.replace(trackingMatch[0], "").trim() : text;
-      return { clean, tracking };
+    function migrateTask(task) {
+      const statusMap = { todo: "now", inprogress: "now", waiting: "later", done: "done" };
+      return { ...task, status: statusMap[task.status] ?? task.status, notes: task.notes ?? "" };
     }
 
     function TaskTracker() {
@@ -49,354 +58,466 @@
       const [addingProject, setAddingProject] = useState(false);
       const [newProjectName, setNewProjectName] = useState("");
       const [addingTaskTo, setAddingTaskTo] = useState(null);
-      const [newTask, setNewTask] = useState({ text: "", status: "todo" });
+      const [newTask, setNewTask] = useState({ text: "", status: "now", notes: "" });
       const [editingTask, setEditingTask] = useState(null);
-      const [editTask, setEditTask] = useState({ text: "", status: "todo" });
+      const [editTask, setEditTask] = useState({ text: "", status: "now", notes: "" });
       const [editingProjectId, setEditingProjectId] = useState(null);
       const [editProjectName, setEditProjectName] = useState("");
-      const [filter, setFilter] = useState("all");
       const [collapsedProjects, setCollapsedProjects] = useState({});
+      const [showDoneForProject, setShowDoneForProject] = useState({});
+      const [openStatusPicker, setOpenStatusPicker] = useState(null);
+      const [hoveredTask, setHoveredTask] = useState(null);
+      const [draggingTask, setDraggingTask] = useState(null); // { projectId, taskId, status }
+      const [dragOverTask, setDragOverTask] = useState(null); // { taskId, insertAfter }
+      const [completingTasks, setCompletingTasks] = useState(new Set());
       const newTaskRef = useRef(null);
       const newProjectRef = useRef(null);
 
       useEffect(() => {
-        try {
-          const stored = localStorage.getItem(STORAGE_KEY);
-          if (stored) {
-            const data = JSON.parse(stored);
-            setProjects(data.projects || []);
+        fetch('/api/data')
+          .then(r => r.json())
+          .then(data => {
+            setProjects((data.projects || []).map(p => ({ ...p, tasks: p.tasks.map(migrateTask) })));
             setCollapsedProjects(data.collapsed || {});
-          }
-        } catch (e) {
-          console.error("Failed to load from localStorage:", e);
-        }
-        setLoaded(true);
+          })
+          .catch(e => console.error("Failed to load:", e))
+          .finally(() => setLoaded(true));
       }, []);
 
+      useEffect(() => {
+        if (!openStatusPicker) return;
+        function onKey(e) { if (e.key === "Escape") setOpenStatusPicker(null); }
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+      }, [openStatusPicker]);
+
       function save(updatedProjects, updatedCollapsed) {
-        try {
-          localStorage.setItem(
-            STORAGE_KEY,
-            JSON.stringify({ projects: updatedProjects, collapsed: updatedCollapsed ?? collapsedProjects })
-          );
-        } catch (e) {
-          console.error("Failed to save to localStorage:", e);
-        }
+        fetch('/api/data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projects: updatedProjects, collapsed: updatedCollapsed ?? collapsedProjects }),
+        }).catch(e => console.error("Failed to save:", e));
       }
 
-      function updateProjects(updated) {
-        setProjects(updated);
-        save(updated);
-      }
+      function updateProjects(updated) { setProjects(updated); save(updated); }
 
       function addProject() {
         if (!newProjectName.trim()) return;
-        const updated = [
-          ...projects,
-          { id: Date.now().toString(), name: newProjectName.trim(), tasks: [], createdAt: Date.now() },
-        ];
-        updateProjects(updated);
-        setNewProjectName("");
-        setAddingProject(false);
+        updateProjects([...projects, { id: Date.now().toString(), name: newProjectName.trim(), tasks: [], createdAt: Date.now() }]);
+        setNewProjectName(""); setAddingProject(false);
       }
 
       function deleteProject(id) {
         if (!confirm("Delete this project and all its tasks?")) return;
-        updateProjects(projects.filter((p) => p.id !== id));
+        updateProjects(projects.filter(p => p.id !== id));
       }
 
       function renameProject(id) {
         if (!editProjectName.trim()) return;
-        updateProjects(projects.map((p) => (p.id === id ? { ...p, name: editProjectName.trim() } : p)));
+        updateProjects(projects.map(p => p.id === id ? { ...p, name: editProjectName.trim() } : p));
         setEditingProjectId(null);
       }
 
       function addTask(projectId) {
         if (!newTask.text.trim()) return;
-        const updated = projects.map((p) =>
+        updateProjects(projects.map(p =>
           p.id === projectId
-            ? {
-                ...p,
-                tasks: [
-                  ...p.tasks,
-                  { id: Date.now().toString(), text: newTask.text.trim(), status: newTask.status, createdAt: Date.now() },
-                ],
-              }
+            ? { ...p, tasks: [...p.tasks, { id: Date.now().toString(), text: newTask.text.trim(), status: newTask.status, notes: newTask.notes, createdAt: Date.now() }] }
             : p
-        );
-        updateProjects(updated);
-        setNewTask({ text: "", status: "todo" });
-        setAddingTaskTo(null);
+        ));
+        setNewTask(prev => ({ text: "", status: prev.status, notes: "" }));
+        setTimeout(() => newTaskRef.current?.focus(), 20);
       }
 
       function deleteTask(projectId, taskId) {
-        updateProjects(
-          projects.map((p) =>
-            p.id === projectId ? { ...p, tasks: p.tasks.filter((t) => t.id !== taskId) } : p
-          )
-        );
+        updateProjects(projects.map(p => p.id === projectId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p));
       }
 
-      function cycleStatus(projectId, taskId, currentStatus) {
-        const order = ["todo", "inprogress", "waiting", "done"];
-        const next = order[(order.indexOf(currentStatus) + 1) % order.length];
-        updateProjects(
-          projects.map((p) =>
-            p.id === projectId
-              ? { ...p, tasks: p.tasks.map((t) => (t.id === taskId ? { ...t, status: next } : t)) }
-              : p
-          )
-        );
+      function setTaskStatus(projectId, taskId, newStatus) {
+        updateProjects(projects.map(p =>
+          p.id === projectId ? { ...p, tasks: p.tasks.map(t => t.id === taskId ? { ...t, status: newStatus } : t) } : p
+        ));
       }
 
       function saveEditTask(projectId, taskId) {
         if (!editTask.text.trim()) return;
-        updateProjects(
-          projects.map((p) =>
-            p.id === projectId
-              ? {
-                  ...p,
-                  tasks: p.tasks.map((t) =>
-                    t.id === taskId ? { ...t, text: editTask.text.trim(), status: editTask.status } : t
-                  ),
-                }
-              : p
-          )
-        );
+        updateProjects(projects.map(p =>
+          p.id === projectId
+            ? { ...p, tasks: p.tasks.map(t => t.id === taskId ? { ...t, text: editTask.text.trim(), status: editTask.status, notes: editTask.notes } : t) }
+            : p
+        ));
         setEditingTask(null);
       }
 
       function toggleCollapse(id) {
         const updated = { ...collapsedProjects, [id]: !collapsedProjects[id] };
-        setCollapsedProjects(updated);
-        save(projects, updated);
+        setCollapsedProjects(updated); save(projects, updated);
       }
 
-      function exportData() {
-        const dataStr = JSON.stringify({ projects, collapsed: collapsedProjects }, null, 2);
-        const dataBlob = new Blob([dataStr], { type: "application/json" });
-        const url = URL.createObjectURL(dataBlob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `task-tracker-backup-${new Date().toISOString().split('T')[0]}.json`;
-        link.click();
-        URL.revokeObjectURL(url);
+      function openEdit(projectId, task) {
+        setOpenStatusPicker(null);
+        setEditingTask({ projectId, taskId: task.id });
+        setEditTask({ text: task.text, status: task.status, notes: task.notes || "" });
       }
 
-      function importData(event) {
-        const file = event.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          try {
-            const data = JSON.parse(e.target.result);
-            if (data.projects) {
-              setProjects(data.projects);
-              setCollapsedProjects(data.collapsed || {});
-              save(data.projects, data.collapsed || {});
-              alert("Import successful!");
-            }
-          } catch (err) {
-            alert("Failed to import: " + err.message);
-          }
-        };
-        reader.readAsText(file);
+      function completeTask(projectId, taskId) {
+        setCompletingTasks(prev => new Set([...prev, taskId]));
+        setTimeout(() => {
+          setTaskStatus(projectId, taskId, "done");
+          setCompletingTasks(prev => { const n = new Set(prev); n.delete(taskId); return n; });
+        }, 520);
       }
 
-      const filteredProjects = projects.map((p) => ({
-        ...p,
-        tasks:
-          filter === "all"
-            ? p.tasks
-            : filter === "active"
-            ? p.tasks.filter((t) => t.status !== "done")
-            : p.tasks.filter((t) => t.status === filter),
-      }));
+      function reorderTask(projectId, draggedId, targetId, insertAfter) {
+        const project = projects.find(p => p.id === projectId);
+        if (!project) return;
+        const tasks = [...project.tasks];
+        const fromIdx = tasks.findIndex(t => t.id === draggedId);
+        if (fromIdx === -1) return;
+        const [dragged] = tasks.splice(fromIdx, 1);
+        const toIdx = tasks.findIndex(t => t.id === targetId);
+        if (toIdx === -1) return;
+        tasks.splice(insertAfter ? toIdx + 1 : toIdx, 0, dragged);
+        updateProjects(projects.map(p => p.id === projectId ? { ...p, tasks } : p));
+      }
 
-      const totalTasks = projects.reduce((a, p) => a + p.tasks.length, 0);
-      const doneTasks = projects.reduce((a, p) => a + p.tasks.filter((t) => t.status === "done").length, 0);
-      const waitingTasks = projects.reduce((a, p) => a + p.tasks.filter((t) => t.status === "waiting").length, 0);
+      // Shared status option pills (used in edit form and view picker)
+      function StatusOptions({ currentStatus, onSelect }) {
+        return STATUS_KEYS.map(s => {
+          const sc = STATUS_CONFIG[s];
+          const isCurrent = currentStatus === s;
+          return (
+            <button key={s} onClick={() => onSelect(s)} style={{
+              padding: "2px 8px", borderRadius: 3,
+              background: isCurrent ? sc.bg : "transparent",
+              border: `1px solid ${isCurrent ? sc.border : "#3a3f44"}`,
+              color: isCurrent ? sc.color : "#636d75",
+              fontSize: 10, fontFamily: "inherit", cursor: "pointer",
+              letterSpacing: "0.07em", fontWeight: isCurrent ? 600 : 400,
+              lineHeight: 1.7, whiteSpace: "nowrap", transition: "all 0.1s",
+            }}
+              onMouseEnter={e => { if (!isCurrent) { e.currentTarget.style.borderColor = sc.border; e.currentTarget.style.color = sc.color; } }}
+              onMouseLeave={e => { if (!isCurrent) { e.currentTarget.style.borderColor = "#3a3f44"; e.currentTarget.style.color = "#636d75"; } }}
+            >
+              {sc.label.toUpperCase()}{isCurrent ? " ✓" : ""}
+            </button>
+          );
+        });
+      }
 
-      if (!loaded) {
+      function renderTask(task, projectId) {
+        const isEditing = editingTask?.projectId === projectId && editingTask?.taskId === task.id;
+        const isPickerOpen = openStatusPicker === task.id;
+        const isDone = task.status === "done";
+        const isNow = task.status === "now";
+        const cfg = STATUS_CONFIG[task.status] || STATUS_CONFIG.now;
+        const isHovered = hoveredTask === task.id;
+        const isCompleting = completingTasks.has(task.id);
+        const isDragOver = dragOverTask?.taskId === task.id;
+
         return (
-          <div style={{ background: "#0a0f1a", minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <div style={{ color: "#475569", fontFamily: "monospace", fontSize: 14 }}>loading...</div>
+          <div
+            key={task.id}
+            data-task-id={task.id}
+            className={isCompleting ? "task-completing" : ""}
+            style={{
+              transition: "background 0.1s",
+              borderTop: isDragOver && !dragOverTask.insertAfter ? "2px solid #3daee9" : "1px solid transparent",
+              borderBottom: isDragOver && dragOverTask.insertAfter ? "2px solid #3daee9" : "1px solid #232629",
+            }}
+            onMouseEnter={e => { e.currentTarget.style.background = "#2b2f34"; setHoveredTask(task.id); }}
+            onMouseLeave={e => { e.currentTarget.style.background = "transparent"; setHoveredTask(null); }}
+            onDragOver={e => {
+              e.preventDefault();
+              if (!draggingTask || draggingTask.status !== task.status || draggingTask.taskId === task.id || draggingTask.projectId !== projectId) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              setDragOverTask({ taskId: task.id, insertAfter: e.clientY > rect.top + rect.height / 2 });
+            }}
+            onDragLeave={() => { if (dragOverTask?.taskId === task.id) setDragOverTask(null); }}
+            onDrop={e => {
+              e.preventDefault();
+              if (!draggingTask || !dragOverTask || draggingTask.taskId === task.id || draggingTask.status !== task.status || draggingTask.projectId !== projectId) return;
+              reorderTask(draggingTask.projectId, draggingTask.taskId, task.id, dragOverTask.insertAfter);
+              setDraggingTask(null); setDragOverTask(null);
+            }}
+          >
+            {/* Main row — click to edit (whole area) */}
+            <div
+              style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "8px 16px", cursor: isEditing ? "default" : "pointer" }}
+              onClick={isEditing ? undefined : () => {
+                if (isPickerOpen) { setOpenStatusPicker(null); return; }
+                openEdit(projectId, task);
+              }}
+            >
+              {/* Drag handle — only in view mode */}
+              {!isEditing && (
+                <span
+                  draggable={true}
+                  onClick={e => e.stopPropagation()}
+                  onDragStart={e => {
+                    e.stopPropagation();
+                    const rowEl = document.querySelector(`[data-task-id="${task.id}"]`);
+                    if (rowEl) e.dataTransfer.setDragImage(rowEl, 20, 10);
+                    setDraggingTask({ projectId, taskId: task.id, status: task.status });
+                  }}
+                  onDragEnd={() => { setDraggingTask(null); setDragOverTask(null); }}
+                  style={{
+                    color: isHovered ? "#505a62" : "transparent",
+                    fontSize: 12, cursor: "grab", flexShrink: 0,
+                    userSelect: "none", transition: "color 0.1s", marginTop: 3, lineHeight: 1,
+                  }}
+                  title="Drag to reorder"
+                >
+                  ≡
+                </span>
+              )}
+
+              {/* Status pill — view mode only */}
+              {!isEditing && (
+                <button
+                  onClick={e => { e.stopPropagation(); setOpenStatusPicker(isPickerOpen ? null : task.id); }}
+                  title="Change status"
+                  style={{
+                    padding: "2px 8px", borderRadius: 3,
+                    background: isPickerOpen ? "#2b2f34" : cfg.bg,
+                    border: `1px solid ${isPickerOpen ? "#4a5058" : cfg.border}`,
+                    color: cfg.color, fontSize: 10, fontFamily: "inherit",
+                    cursor: "pointer", letterSpacing: "0.08em", fontWeight: 600,
+                    flexShrink: 0, lineHeight: 1.7, minWidth: 50, textAlign: "center", transition: "filter 0.15s",
+                  }}
+                  onMouseEnter={e => e.currentTarget.style.filter = "brightness(1.25)"}
+                  onMouseLeave={e => e.currentTarget.style.filter = "none"}
+                >
+                  {cfg.label.toUpperCase()}
+                </button>
+              )}
+
+              <div style={{ flex: 1, minWidth: 0 }}>
+                {isEditing ? (
+                  <div onClick={e => e.stopPropagation()}>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
+                      <input
+                        autoFocus
+                        value={editTask.text}
+                        onChange={e => setEditTask({ ...editTask, text: e.target.value })}
+                        onKeyDown={e => {
+                          if (e.key === "Enter" && !e.shiftKey) saveEditTask(projectId, task.id);
+                          if (e.key === "Escape") setEditingTask(null);
+                        }}
+                        style={{ flex: 1, background: "#1b1e20", border: "1px solid #4a5058", borderRadius: 4, outline: "none", color: "#eff0f1", fontSize: 13, fontFamily: "inherit", padding: "4px 8px" }}
+                      />
+                      <StatusOptions currentStatus={editTask.status} onSelect={s => setEditTask({ ...editTask, status: s })} />
+                      <button
+                        onClick={() => setEditingTask(null)}
+                        style={{ background: "none", border: "none", color: "#636d75", fontSize: 16, cursor: "pointer", padding: "0 2px", lineHeight: 1, flexShrink: 0 }}
+                        onMouseEnter={e => e.target.style.color = "#9da3a8"}
+                        onMouseLeave={e => e.target.style.color = "#636d75"}
+                      >×</button>
+                    </div>
+                    <textarea
+                      value={editTask.notes}
+                      onChange={e => setEditTask({ ...editTask, notes: e.target.value })}
+                      placeholder="notes..."
+                      rows={3}
+                      style={{ width: "100%", background: "#1b1e20", border: "1px solid #3a3f44", borderRadius: 4, outline: "none", color: "#7f8c8d", fontSize: 11, fontFamily: "inherit", padding: "6px 8px", resize: "vertical", lineHeight: 1.5 }}
+                    />
+                    <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+                      <button onClick={() => saveEditTask(projectId, task.id)} style={btnPrimary}>save</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <span style={{
+                      fontSize: 13,
+                      color: isDone ? "#9da3a8" : "#eff0f1",
+                      textDecoration: isDone ? "line-through" : "none",
+                      lineHeight: 1.5, display: "inline",
+                    }}>
+                      {task.text}
+                    </span>
+                    {task.notes && (
+                      <pre style={{ margin: "5px 0 2px 0", fontSize: 11, color: "#7f8c8d", fontFamily: "inherit", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.6, borderLeft: "2px solid #3a3f44", paddingLeft: 8 }}>
+                        {task.notes}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Action buttons — view mode only */}
+              {!isEditing && (
+                <div style={{ display: "flex", gap: 10, alignItems: "center", flexShrink: 0 }}>
+                  {isNow && (
+                    <button
+                      onClick={e => { e.stopPropagation(); completeTask(projectId, task.id); }}
+                      style={{ background: "none", border: "1px solid #4a5058", borderRadius: 3, color: "#7f8c8d", fontSize: 10, padding: "2px 7px", cursor: "pointer", fontFamily: "inherit", letterSpacing: "0.05em", flexShrink: 0, whiteSpace: "nowrap" }}
+                      onMouseEnter={e => { e.currentTarget.style.borderColor = "#55a649"; e.currentTarget.style.color = "#55a649"; }}
+                      onMouseLeave={e => { e.currentTarget.style.borderColor = "#4a5058"; e.currentTarget.style.color = "#7f8c8d"; }}
+                      title="Mark as done"
+                    >
+                      done
+                    </button>
+                  )}
+                  <button
+                    onClick={e => { e.stopPropagation(); deleteTask(projectId, task.id); }}
+                    style={{ background: "none", border: "1px solid #4a5058", borderRadius: 3, color: "#7f8c8d", fontSize: 12, cursor: "pointer", padding: "1px 5px", lineHeight: 1, flexShrink: 0, visibility: isHovered ? "visible" : "hidden" }}
+                    onMouseEnter={e => { e.target.style.color = "#ed1515"; e.target.style.borderColor = "#ed1515"; }}
+                    onMouseLeave={e => { e.target.style.color = "#7f8c8d"; e.target.style.borderColor = "#4a5058"; }}
+                  >×</button>
+                </div>
+              )}
+            </div>
+
+            {/* Status picker (expands below on pill click) */}
+            {isPickerOpen && !isEditing && (
+              <div style={{ display: "flex", gap: 6, padding: "0 16px 10px 82px" }}>
+                <StatusOptions
+                  currentStatus={task.status}
+                  onSelect={s => { setTaskStatus(projectId, task.id, s); setOpenStatusPicker(null); }}
+                />
+                <button
+                  onClick={() => setOpenStatusPicker(null)}
+                  style={{ background: "none", border: "none", color: "#505a62", fontSize: 14, cursor: "pointer", padding: "0 4px", fontFamily: "inherit" }}
+                >×</button>
+              </div>
+            )}
           </div>
         );
       }
 
-      return (
-        <div
-          style={{
-            background: "#0a0f1a",
-            minHeight: "100vh",
-            fontFamily: "'IBM Plex Mono', 'Courier New', monospace",
-            color: "#e2e8f0",
-            padding: "32px 24px",
-            maxWidth: 860,
-            margin: "0 auto",
-          }}
-        >
-          {/* Header */}
-          <div style={{ marginBottom: 32 }}>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 16, marginBottom: 4 }}>
-              <h1
-                style={{
-                  margin: 0,
-                  fontSize: 22,
-                  fontWeight: 700,
-                  letterSpacing: "-0.02em",
-                  color: "#f8fafc",
-                  fontFamily: "'IBM Plex Mono', monospace",
-                }}
-              >
-                PROJECT TRACKER
-              </h1>
-              <span style={{ fontSize: 11, color: "#475569", letterSpacing: "0.1em" }}>/ BEN</span>
-            </div>
-            <div style={{ display: "flex", gap: 20, fontSize: 12, color: "#475569" }}>
-              <span>{totalTasks} tasks</span>
-              <span style={{ color: "#34d399" }}>{doneTasks} done</span>
-              {waitingTasks > 0 && <span style={{ color: "#818cf8" }}>{waitingTasks} waiting</span>}
-            </div>
-          </div>
+      // Derived
+      const nowProjects = projects
+        .map(p => ({ ...p, nowTasks: p.tasks.filter(t => t.status === "now") }))
+        .filter(p => p.nowTasks.length > 0);
+      const nowPanelCollapsed = collapsedProjects["__now__"];
+      const totalTasks = projects.reduce((a, p) => a + p.tasks.length, 0);
+      const nowCount = nowProjects.reduce((a, p) => a + p.nowTasks.length, 0);
 
-          {/* Filter bar */}
-          <div style={{ display: "flex", gap: 4, marginBottom: 28, flexWrap: "wrap" }}>
-            {["all", "active", "todo", "inprogress", "waiting", "done"].map((f) => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                style={{
-                  padding: "4px 12px",
-                  border: `1px solid ${filter === f ? "#334155" : "#1e293b"}`,
-                  borderRadius: 3,
-                  background: filter === f ? "#1e293b" : "transparent",
-                  color: filter === f ? "#e2e8f0" : "#475569",
-                  fontSize: 11,
-                  cursor: "pointer",
-                  letterSpacing: "0.05em",
-                  fontFamily: "inherit",
-                  transition: "all 0.15s",
-                }}
-              >
-                {f === "inprogress" ? "in progress" : f}
-              </button>
-            ))}
-            <div style={{ flex: 1 }} />
-            <button
-              onClick={() => {
-                setAddingProject(true);
-                setTimeout(() => newProjectRef.current?.focus(), 50);
-              }}
-              style={{
-                padding: "4px 14px",
-                border: "1px solid #334155",
-                borderRadius: 3,
-                background: "transparent",
-                color: "#94a3b8",
-                fontSize: 11,
-                cursor: "pointer",
-                letterSpacing: "0.05em",
-                fontFamily: "inherit",
-              }}
-            >
+      if (!loaded) return (
+        <div style={{ background: "#1b1e20", minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div style={{ color: "#636d75", fontSize: 13 }}>loading...</div>
+        </div>
+      );
+
+      return (
+        <div style={{ background: "#1b1e20", minHeight: "100vh", fontFamily: "'IBM Plex Mono', 'Courier New', monospace", color: "#eff0f1", padding: "32px 24px", maxWidth: 960, margin: "0 auto" }}>
+
+          {/* Header + Toolbar */}
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 28 }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 16, marginBottom: 6 }}>
+                <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em", color: "#eff0f1" }}>TASKY</h1>
+                <span style={{ fontSize: 11, color: "#505a62", letterSpacing: "0.1em" }}>/ BEN</span>
+              </div>
+              <div style={{ display: "flex", gap: 20, fontSize: 12, color: "#636d75" }}>
+                <span>{totalTasks} tasks</span>
+                {nowCount > 0 && <span style={{ color: "#55a649" }}>{nowCount} now</span>}
+              </div>
+            </div>
+            <button onClick={() => { setAddingProject(true); setTimeout(() => newProjectRef.current?.focus(), 50); }} style={btnGhost}>
               + project
             </button>
-            <button onClick={exportData} style={btnStyle("#94a3b8", "transparent")}>
-              export
-            </button>
-            <label style={{ ...btnStyle("#94a3b8", "transparent"), cursor: "pointer" }}>
-              import
-              <input type="file" accept=".json" onChange={importData} style={{ display: "none" }} />
-            </label>
           </div>
 
-          {/* Add project inline */}
+          {/* Add project */}
           {addingProject && (
-            <div
-              style={{
-                display: "flex",
-                gap: 8,
-                marginBottom: 20,
-                padding: "12px 14px",
-                border: "1px dashed #334155",
-                borderRadius: 6,
-                background: "#0f172a",
-              }}
-            >
+            <div style={{ display: "flex", gap: 8, marginBottom: 20, padding: "12px 14px", border: "1px dashed #4a5058", borderRadius: 6, background: "#232629" }}>
               <input
                 ref={newProjectRef}
                 value={newProjectName}
-                onChange={(e) => setNewProjectName(e.target.value)}
-                onKeyDown={(e) => {
+                onChange={e => setNewProjectName(e.target.value)}
+                onKeyDown={e => {
                   if (e.key === "Enter") addProject();
                   if (e.key === "Escape") { setAddingProject(false); setNewProjectName(""); }
                 }}
                 placeholder="project name..."
-                style={{
-                  flex: 1,
-                  background: "transparent",
-                  border: "none",
-                  outline: "none",
-                  color: "#f8fafc",
-                  fontSize: 13,
-                  fontFamily: "inherit",
-                }}
+                style={{ flex: 1, background: "transparent", border: "none", outline: "none", color: "#eff0f1", fontSize: 13, fontFamily: "inherit" }}
               />
-              <button onClick={addProject} style={btnStyle("#f8fafc", "#1e293b")}>add</button>
-              <button onClick={() => { setAddingProject(false); setNewProjectName(""); }} style={btnStyle("#475569", "transparent")}>cancel</button>
+              <button onClick={addProject} style={btnPrimary}>add</button>
+              <button onClick={() => { setAddingProject(false); setNewProjectName(""); }} style={btnGhost}>×</button>
             </div>
           )}
 
-          {/* Projects */}
-          {filteredProjects.length === 0 && (
-            <div style={{ textAlign: "center", padding: "60px 0", color: "#334155", fontSize: 13 }}>
+          {/* Global NOW panel — 3-column project card grid */}
+          {nowProjects.length > 0 && (
+            <div style={{ marginBottom: 32, border: "1px solid #3a5c34", borderRadius: 8, overflow: "hidden", background: "#161f13" }}>
+              {/* Panel header */}
+              <div
+                style={{ display: "flex", alignItems: "center", padding: "10px 16px", gap: 10, borderBottom: nowPanelCollapsed ? "none" : "1px solid #3a5c34", background: "#1e2e1a", cursor: "pointer", userSelect: "none" }}
+                onClick={() => toggleCollapse("__now__")}
+              >
+                <span style={{ fontSize: 11, color: "#55a649" }}>{nowPanelCollapsed ? "▶" : "▼"}</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: "#55a649", letterSpacing: "0.12em" }}>NOW</span>
+                <span style={{ fontSize: 10, background: "#1e3018", color: "#55a649", border: "1px solid #3a5c34", borderRadius: 10, padding: "1px 7px", letterSpacing: "0.05em" }}>
+                  {nowCount}
+                </span>
+              </div>
+
+              {/* 3-column project card grid */}
+              {!nowPanelCollapsed && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, padding: "12px 14px" }}>
+                  {nowProjects.map(project => (
+                    <div key={project.id} style={{ background: "#1a2e16", border: "1px solid #2e4a2a", borderRadius: 6, overflow: "hidden" }}>
+                      {/* Card header */}
+                      <div style={{ padding: "7px 10px", background: "#1e3018", borderBottom: "1px solid #2e4a2a" }}>
+                        <span style={{ fontSize: 10, fontWeight: 600, color: "#7fba6a", letterSpacing: "0.08em" }}>
+                          {project.name.toUpperCase()}
+                        </span>
+                      </div>
+                      {/* Task rows */}
+                      {project.nowTasks.map(task => (
+                        <div
+                          key={task.id}
+                          className={completingTasks.has(task.id) ? "card-completing" : ""}
+                          style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "7px 10px", borderBottom: "1px solid #1e2e1a" }}
+                        >
+                          <span style={{ flex: 1, fontSize: 11, color: "#c5e0ba", lineHeight: 1.45, wordBreak: "break-word" }}>
+                            {task.text}
+                          </span>
+                          <button
+                            onClick={() => completeTask(project.id, task.id)}
+                            style={{ background: "none", border: "1px solid #4a5058", borderRadius: 3, color: "#7f8c8d", fontSize: 9, padding: "2px 5px", cursor: "pointer", fontFamily: "inherit", flexShrink: 0, whiteSpace: "nowrap" }}
+                            onMouseEnter={e => { e.currentTarget.style.borderColor = "#55a649"; e.currentTarget.style.color = "#55a649"; }}
+                            onMouseLeave={e => { e.currentTarget.style.borderColor = "#4a5058"; e.currentTarget.style.color = "#7f8c8d"; }}
+                            title="Mark as done"
+                          >
+                            done
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Empty state */}
+          {projects.length === 0 && (
+            <div style={{ textAlign: "center", padding: "60px 0", color: "#505a62", fontSize: 13 }}>
               no projects yet — add one above
             </div>
           )}
 
-          {filteredProjects.map((project) => {
+          {/* Projects */}
+          {projects.map(project => {
             const isCollapsed = collapsedProjects[project.id];
-            const activeTasks = project.tasks.filter((t) => t.status !== "done").length;
-            const allDone = project.tasks.length > 0 && activeTasks === 0;
+            const nowTasks   = project.tasks.filter(t => t.status === "now");
+            const laterTasks = project.tasks.filter(t => t.status === "later");
+            const doneTasks  = project.tasks.filter(t => t.status === "done");
+            const activeCount = nowTasks.length + laterTasks.length;
+            const allDone = project.tasks.length > 0 && activeCount === 0;
+            const showDone = showDoneForProject[project.id];
+            const isAddingHere = addingTaskTo === project.id;
 
             return (
-              <div
-                key={project.id}
-                style={{
-                  marginBottom: 24,
-                  border: "1px solid #1e293b",
-                  borderRadius: 8,
-                  overflow: "hidden",
-                  background: "#0d1420",
-                }}
-              >
+              <div key={project.id} style={{ marginBottom: 24, border: "1px solid #3a3f44", borderRadius: 8, overflow: "hidden", background: "#232629" }}>
+
                 {/* Project header */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    padding: "12px 16px",
-                    gap: 10,
-                    borderBottom: isCollapsed ? "none" : "1px solid #1e293b",
-                    background: "#111827",
-                  }}
-                >
+                <div style={{ display: "flex", alignItems: "center", padding: "11px 16px", gap: 10, borderBottom: isCollapsed ? "none" : "1px solid #3a3f44", background: "#2b2f34" }}>
                   <button
                     onClick={() => toggleCollapse(project.id)}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      color: "#475569",
-                      cursor: "pointer",
-                      padding: 0,
-                      fontSize: 12,
-                      fontFamily: "inherit",
-                      lineHeight: 1,
-                      width: 16,
-                      textAlign: "center",
-                    }}
+                    style={{ background: "none", border: "none", color: "#636d75", cursor: "pointer", padding: 0, fontSize: 11, fontFamily: "inherit", lineHeight: 1, width: 14, textAlign: "center" }}
                   >
                     {isCollapsed ? "▶" : "▼"}
                   </button>
@@ -405,325 +526,173 @@
                     <input
                       autoFocus
                       value={editProjectName}
-                      onChange={(e) => setEditProjectName(e.target.value)}
-                      onKeyDown={(e) => {
+                      onChange={e => setEditProjectName(e.target.value)}
+                      onKeyDown={e => {
                         if (e.key === "Enter") renameProject(project.id);
                         if (e.key === "Escape") setEditingProjectId(null);
                       }}
                       onBlur={() => renameProject(project.id)}
-                      style={{
-                        flex: 1,
-                        background: "transparent",
-                        border: "none",
-                        outline: "none",
-                        color: "#f8fafc",
-                        fontSize: 13,
-                        fontWeight: 600,
-                        fontFamily: "inherit",
-                        letterSpacing: "0.05em",
-                      }}
+                      style={{ flex: 1, background: "transparent", border: "none", outline: "none", color: "#eff0f1", fontSize: 13, fontWeight: 600, fontFamily: "inherit", letterSpacing: "0.05em" }}
                     />
                   ) : (
                     <span
-                      onDoubleClick={() => {
-                        setEditingProjectId(project.id);
-                        setEditProjectName(project.name);
-                      }}
-                      style={{
-                        flex: 1,
-                        fontSize: 13,
-                        fontWeight: 600,
-                        letterSpacing: "0.06em",
-                        color: allDone ? "#475569" : "#e2e8f0",
-                        textDecoration: allDone ? "line-through" : "none",
-                        cursor: "text",
-                        userSelect: "none",
-                      }}
+                      onClick={() => { setEditingProjectId(project.id); setEditProjectName(project.name); }}
+                      style={{ flex: 1, fontSize: 13, fontWeight: 600, letterSpacing: "0.06em", color: allDone ? "#636d75" : "#eff0f1", textDecoration: allDone ? "line-through" : "none", cursor: "pointer", userSelect: "none", borderBottom: "1px solid transparent", transition: "border-color 0.1s" }}
+                      onMouseEnter={e => e.target.style.borderBottomColor = "#4a5058"}
+                      onMouseLeave={e => e.target.style.borderBottomColor = "transparent"}
+                      title="Click to rename"
                     >
                       {project.name.toUpperCase()}
                     </span>
                   )}
 
-                  <span style={{ fontSize: 11, color: "#334155" }}>
-                    {project.tasks.length > 0 && `${activeTasks}/${project.tasks.length}`}
+                  <span style={{ fontSize: 11, color: "#8b949e" }}>
+                    {project.tasks.length > 0 && `${activeCount}/${project.tasks.length}`}
                   </span>
 
                   <button
-                    onClick={() => {
-                      setAddingTaskTo(project.id);
-                      setNewTask({ text: "", status: "todo" });
-                      setTimeout(() => newTaskRef.current?.focus(), 50);
-                    }}
-                    style={{
-                      background: "none",
-                      border: "1px solid #1e293b",
-                      borderRadius: 3,
-                      color: "#475569",
-                      fontSize: 11,
-                      padding: "2px 8px",
-                      cursor: "pointer",
-                      fontFamily: "inherit",
-                    }}
-                  >
-                    + task
-                  </button>
-
-                  <button
                     onClick={() => deleteProject(project.id)}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      color: "#334155",
-                      fontSize: 14,
-                      cursor: "pointer",
-                      padding: "0 2px",
-                      lineHeight: 1,
-                    }}
+                    style={{ background: "none", border: "1px solid #4a5058", borderRadius: 3, color: "#7f8c8d", fontSize: 12, cursor: "pointer", padding: "1px 5px", lineHeight: 1 }}
                     title="delete project"
-                  >
-                    ×
-                  </button>
+                    onMouseEnter={e => { e.target.style.color = "#ed1515"; e.target.style.borderColor = "#ed1515"; }}
+                    onMouseLeave={e => { e.target.style.color = "#7f8c8d"; e.target.style.borderColor = "#4a5058"; }}
+                  >×</button>
                 </div>
 
                 {!isCollapsed && (
-                  <div style={{ padding: "8px 0" }}>
-                    {/* Add task inline */}
-                    {addingTaskTo === project.id && (
-                      <div style={{ padding: "8px 16px", marginBottom: 4 }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            gap: 8,
-                            alignItems: "center",
-                            padding: "8px 12px",
-                            border: "1px dashed #334155",
-                            borderRadius: 6,
-                            background: "#0f172a",
-                          }}
-                        >
-                          <StatusDot status={newTask.status} onClick={() => {
-                            const order = ["todo", "inprogress", "waiting", "done"];
-                            setNewTask({ ...newTask, status: order[(order.indexOf(newTask.status) + 1) % order.length] });
-                          }} />
-                          <input
-                            ref={newTaskRef}
-                            value={newTask.text}
-                            onChange={(e) => setNewTask({ ...newTask, text: e.target.value })}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") addTask(project.id);
-                              if (e.key === "Escape") setAddingTaskTo(null);
-                            }}
-                            placeholder="task description... (tracking: XXXX) for tracking numbers"
-                            style={{
-                              flex: 1,
-                              background: "transparent",
-                              border: "none",
-                              outline: "none",
-                              color: "#e2e8f0",
-                              fontSize: 13,
-                              fontFamily: "inherit",
-                            }}
-                          />
-                          <button onClick={() => addTask(project.id)} style={btnStyle("#e2e8f0", "#1e293b")}>add</button>
-                          <button onClick={() => setAddingTaskTo(null)} style={btnStyle("#475569", "transparent")}>esc</button>
-                        </div>
-                        <div style={{ fontSize: 10, color: "#334155", marginTop: 4, paddingLeft: 2 }}>
-                          tip: click the dot to set status • include (tracking: ABC123) for shipments
-                        </div>
+                  <div style={{ padding: "6px 0" }}>
+                    {project.tasks.length === 0 && !isAddingHere && (
+                      <div style={{ padding: "10px 16px", color: "#505a62", fontSize: 12 }}>no tasks yet</div>
+                    )}
+
+                    {/* NOW tasks */}
+                    {nowTasks.map(task => renderTask(task, project.id))}
+
+                    {/* Divider */}
+                    {nowTasks.length > 0 && laterTasks.length > 0 && (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 16px", margin: "2px 0" }}>
+                        <div style={{ flex: 1, height: 1, background: "#2b2f34" }} />
+                        <span style={{ fontSize: 10, color: "#505a62", letterSpacing: "0.1em" }}>LATER</span>
+                        <div style={{ flex: 1, height: 1, background: "#2b2f34" }} />
                       </div>
                     )}
 
-                    {/* Tasks */}
-                    {project.tasks.length === 0 && addingTaskTo !== project.id && (
-                      <div style={{ padding: "10px 16px", color: "#334155", fontSize: 12 }}>
-                        no tasks — press + task to add one
-                      </div>
-                    )}
+                    {/* LATER tasks */}
+                    {laterTasks.map(task => renderTask(task, project.id))}
 
-                    {project.tasks.map((task) => {
-                      const { clean, tracking } = parseNote(task.text);
-                      const isEditing = editingTask?.projectId === project.id && editingTask?.taskId === task.id;
-
-                      return (
-                        <div
-                          key={task.id}
-                          style={{
-                            display: "flex",
-                            alignItems: "flex-start",
-                            gap: 10,
-                            padding: "8px 16px",
-                            borderBottom: "1px solid #0f172a",
-                            transition: "background 0.1s",
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = "#111827")}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                        >
-                          <StatusDot
-                            status={task.status}
-                            onClick={() => cycleStatus(project.id, task.id, task.status)}
-                          />
-
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            {isEditing ? (
-                              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                                <input
-                                  autoFocus
-                                  value={editTask.text}
-                                  onChange={(e) => setEditTask({ ...editTask, text: e.target.value })}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") saveEditTask(project.id, task.id);
-                                    if (e.key === "Escape") setEditingTask(null);
-                                  }}
-                                  style={{
-                                    flex: 1,
-                                    background: "#0f172a",
-                                    border: "1px solid #334155",
-                                    borderRadius: 4,
-                                    outline: "none",
-                                    color: "#e2e8f0",
-                                    fontSize: 13,
-                                    fontFamily: "inherit",
-                                    padding: "4px 8px",
-                                  }}
-                                />
-                                <select
-                                  value={editTask.status}
-                                  onChange={(e) => setEditTask({ ...editTask, status: e.target.value })}
-                                  style={{
-                                    background: "#0f172a",
-                                    border: "1px solid #334155",
-                                    borderRadius: 4,
-                                    color: "#94a3b8",
-                                    fontSize: 11,
-                                    fontFamily: "inherit",
-                                    padding: "4px 6px",
-                                  }}
-                                >
-                                  {Object.entries(STATUS_CONFIG).map(([k, v]) => (
-                                    <option key={k} value={k}>{v.label}</option>
-                                  ))}
-                                </select>
-                                <button onClick={() => saveEditTask(project.id, task.id)} style={btnStyle("#e2e8f0", "#1e293b")}>save</button>
-                                <button onClick={() => setEditingTask(null)} style={btnStyle("#475569", "transparent")}>esc</button>
-                              </div>
-                            ) : (
-                              <>
-                                <span
-                                  onDoubleClick={() => {
-                                    setEditingTask({ projectId: project.id, taskId: task.id });
-                                    setEditTask({ text: task.text, status: task.status });
-                                  }}
-                                  style={{
-                                    fontSize: 13,
-                                    color: task.status === "done" ? "#475569" : "#cbd5e1",
-                                    textDecoration: task.status === "done" ? "line-through" : "none",
-                                    cursor: "text",
-                                    lineHeight: 1.5,
-                                  }}
-                                >
-                                  {clean}
-                                </span>
-                                {tracking && (
-                                  <span
-                                    style={{
-                                      display: "inline-block",
-                                      marginLeft: 8,
-                                      padding: "1px 8px",
-                                      background: "#1e1b4b",
-                                      border: "1px solid #312e81",
-                                      borderRadius: 3,
-                                      fontSize: 10,
-                                      color: "#818cf8",
-                                      letterSpacing: "0.05em",
-                                      fontFamily: "inherit",
-                                    }}
-                                  >
-                                    📦 {tracking}
-                                  </span>
-                                )}
-                              </>
-                            )}
-                          </div>
-
-                          {!isEditing && (
+                    {/* Add task form */}
+                    {isAddingHere && (
+                      <div style={{ padding: "8px 16px" }}>
+                        <div style={{ padding: "8px 12px", border: "1px dashed #4a5058", borderRadius: 6, background: "#1b1e20" }}>
+                          <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 6 }}>
                             <button
-                              onClick={() => deleteTask(project.id, task.id)}
-                              style={{
-                                background: "none",
-                                border: "none",
-                                color: "#1e293b",
-                                fontSize: 14,
-                                cursor: "pointer",
-                                padding: "0 2px",
-                                lineHeight: 1,
-                                flexShrink: 0,
+                              onClick={() => {
+                                const i = STATUS_KEYS.indexOf(newTask.status);
+                                setNewTask({ ...newTask, status: STATUS_KEYS[(i + 1) % STATUS_KEYS.length] });
                               }}
-                              onMouseEnter={(e) => (e.target.style.color = "#ef4444")}
-                              onMouseLeave={(e) => (e.target.style.color = "#1e293b")}
+                              title="Click to change status"
+                              style={{ padding: "2px 8px", borderRadius: 3, background: STATUS_CONFIG[newTask.status].bg, border: `1px solid ${STATUS_CONFIG[newTask.status].border}`, color: STATUS_CONFIG[newTask.status].color, fontSize: 10, fontFamily: "inherit", cursor: "pointer", letterSpacing: "0.08em", fontWeight: 600, flexShrink: 0, lineHeight: 1.7, minWidth: 50, textAlign: "center" }}
                             >
-                              ×
+                              {STATUS_CONFIG[newTask.status].label.toUpperCase()}
                             </button>
-                          )}
+                            <input
+                              ref={newTaskRef}
+                              value={newTask.text}
+                              onChange={e => setNewTask({ ...newTask, text: e.target.value })}
+                              onKeyDown={e => {
+                                if (e.key === "Enter" && !e.shiftKey) addTask(project.id);
+                                if (e.key === "Escape") setAddingTaskTo(null);
+                              }}
+                              placeholder="task title..."
+                              style={{ flex: 1, background: "transparent", border: "none", outline: "none", color: "#eff0f1", fontSize: 13, fontFamily: "inherit" }}
+                            />
+                            <button onClick={() => addTask(project.id)} style={btnPrimary}>add</button>
+                            <button
+                              onClick={() => setAddingTaskTo(null)}
+                              style={{ background: "none", border: "none", color: "#636d75", fontSize: 16, cursor: "pointer", padding: "0 2px", lineHeight: 1, flexShrink: 0 }}
+                              onMouseEnter={e => e.target.style.color = "#9da3a8"}
+                              onMouseLeave={e => e.target.style.color = "#636d75"}
+                            >×</button>
+                          </div>
+                          <textarea
+                            value={newTask.notes}
+                            onChange={e => setNewTask({ ...newTask, notes: e.target.value })}
+                            placeholder="notes (optional)..."
+                            rows={2}
+                            style={{ width: "100%", background: "transparent", border: "none", borderTop: "1px solid #3a3f44", outline: "none", color: "#636d75", fontSize: 11, fontFamily: "inherit", resize: "vertical", paddingTop: 6, lineHeight: 1.5 }}
+                          />
                         </div>
-                      );
-                    })}
+                        <div style={{ fontSize: 10, color: "#505a62", marginTop: 4, paddingLeft: 2 }}>
+                          enter or add button to save and continue · click pill to cycle status
+                        </div>
+                      </div>
+                    )}
+
+                    {/* + add task */}
+                    {!isAddingHere && (
+                      <div style={{ padding: "6px 16px" }}>
+                        <button
+                          onClick={() => { setAddingTaskTo(project.id); setNewTask({ text: "", status: "now", notes: "" }); setTimeout(() => newTaskRef.current?.focus(), 50); }}
+                          style={{ background: "none", border: "none", color: "#7f8c8d", fontSize: 11, cursor: "pointer", fontFamily: "inherit", padding: 0, letterSpacing: "0.05em" }}
+                          onMouseEnter={e => e.target.style.color = "#bdc3c7"}
+                          onMouseLeave={e => e.target.style.color = "#7f8c8d"}
+                        >
+                          + add task
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Done toggle */}
+                    {doneTasks.length > 0 && (
+                      <div>
+                        <div style={{ padding: "6px 16px", borderTop: "1px solid #2b2f34" }}>
+                          <button
+                            onClick={() => setShowDoneForProject(p => ({ ...p, [project.id]: !p[project.id] }))}
+                            style={{ background: "none", border: "none", color: "#7f8c8d", fontSize: 11, cursor: "pointer", fontFamily: "inherit", padding: 0, letterSpacing: "0.05em" }}
+                            onMouseEnter={e => e.target.style.color = "#bdc3c7"}
+                            onMouseLeave={e => e.target.style.color = "#7f8c8d"}
+                          >
+                            {showDone ? "▼ hide done" : `▶ show ${doneTasks.length} done`}
+                          </button>
+                        </div>
+                        {showDone && doneTasks.map(task => renderTask(task, project.id))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             );
           })}
 
-          {/* Legend */}
-          <div style={{ display: "flex", gap: 16, marginTop: 32, paddingTop: 16, borderTop: "1px solid #1e293b", flexWrap: "wrap" }}>
-            {Object.entries(STATUS_CONFIG).map(([k, v]) => (
-              <div key={k} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#475569" }}>
-                <div style={{ width: 8, height: 8, borderRadius: "50%", background: v.color }} />
-                {v.label}
-              </div>
-            ))}
-            <span style={{ fontSize: 11, color: "#334155", marginLeft: "auto" }}>double-click to edit • click dot to cycle status</span>
+          {/* Footer */}
+          <div style={{ display: "flex", alignItems: "center", gap: 16, marginTop: 32, paddingTop: 16, borderTop: "1px solid #2b2f34", flexWrap: "wrap" }}>
+            {STATUS_KEYS.map(k => {
+              const v = STATUS_CONFIG[k];
+              return (
+                <div key={k} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#636d75" }}>
+                  <span style={{ padding: "1px 6px", borderRadius: 3, background: v.bg, border: `1px solid ${v.border}`, color: v.color, fontSize: 10, fontWeight: 600, letterSpacing: "0.06em" }}>
+                    {v.label.toUpperCase()}
+                  </span>
+                  {k === "now" ? "active" : k === "later" ? "backlog" : "complete"}
+                </div>
+              );
+            })}
+            <span style={{ fontSize: 11, color: "#3a3f44", marginLeft: "auto" }}>click row to edit · click pill to change status · drag ≡ to reorder</span>
           </div>
         </div>
       );
     }
 
-    function StatusDot({ status, onClick }) {
-      const config = STATUS_CONFIG[status];
-      return (
-        <button
-          onClick={onClick}
-          title={`Status: ${config.label} — click to cycle`}
-          style={{
-            width: 12,
-            height: 12,
-            borderRadius: "50%",
-            background: config.color,
-            border: "none",
-            cursor: "pointer",
-            padding: 0,
-            flexShrink: 0,
-            marginTop: 4,
-            boxShadow: `0 0 6px ${config.color}55`,
-            transition: "all 0.15s",
-          }}
-        />
-      );
-    }
-
-    function btnStyle(color, bg) {
-      return {
-        background: bg,
-        border: `1px solid ${color === "#f8fafc" || color === "#e2e8f0" ? "#334155" : "#1e293b"}`,
-        borderRadius: 3,
-        color,
-        fontSize: 11,
-        padding: "4px 10px",
-        cursor: "pointer",
-        fontFamily: "'IBM Plex Mono', monospace",
-        letterSpacing: "0.05em",
-        whiteSpace: "nowrap",
-      };
-    }
+    const btnPrimary = {
+      background: "#2a3d52", border: "1px solid #4a6480", borderRadius: 3, color: "#eff0f1",
+      fontSize: 11, padding: "4px 10px", cursor: "pointer", fontFamily: "'IBM Plex Mono', monospace",
+      letterSpacing: "0.05em", whiteSpace: "nowrap",
+    };
+    const btnGhost = {
+      background: "transparent", border: "1px solid #3a3f44", borderRadius: 3, color: "#7f8c8d",
+      fontSize: 11, padding: "4px 10px", cursor: "pointer", fontFamily: "'IBM Plex Mono', monospace",
+      letterSpacing: "0.05em", whiteSpace: "nowrap",
+    };
 
     ReactDOM.render(<TaskTracker />, document.getElementById('root'));
   </script>
