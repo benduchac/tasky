@@ -1,83 +1,61 @@
-# Task Tracker
+# Tasky
 
-A simple, self-hosted project and task tracking tool. Built as a single HTML file with no build process or dependencies beyond a browser.
+A focused, self-hosted project and task tracker. Single HTML file frontend, tiny Node.js backend, server-side JSON storage. Designed for home server use over Tailscale.
 
 ## Features
 
-- **Project organization** - Group tasks by project
-- **Status tracking** - Todo, In Progress, Waiting, Done with visual status indicators
-- **Tracking numbers** - Automatically parse and display tracking numbers (e.g., for shipments)
-- **Persistent storage** - Uses browser localStorage for data persistence
-- **Export/Import** - Backup your tasks or sync between devices
-- **Filtering** - View all tasks, only active tasks, or filter by status
-- **Keyboard shortcuts** - Enter to save, Escape to cancel, double-click to edit
+- **Project organization** — group tasks by project
+- **3 statuses** — Now (active), Later (backlog), Done
+- **Global NOW panel** — collapsible grid at the top showing all active tasks across every project
+- **Notes** — freeform notes on each task, always visible
+- **Drag to reorder** — drag the ≡ handle to reorder tasks within a status group
+- **Server-side storage** — data persists to a JSON file on the server, accessible from any device
+- **Docker deployment** — single `docker compose up -d`
 
-## Quick Start
+## Self-hosting
 
-### Option 1: Direct file access
-1. Download `index.html`
-2. Open it in your browser
-3. Start tracking tasks
+Requires Docker with the Compose plugin.
 
-### Option 2: Self-hosted
-1. Place `index.html` on your web server
-2. Access via browser (works great over Tailscale!)
-3. Optionally configure reverse proxy for custom domain
+```bash
+git clone https://github.com/benduchac/tasky.git
+cd tasky
+docker compose up -d
+```
+
+Access at `http://<server-ip>:1234`. Works great over Tailscale.
+
+Data is persisted to `./data/data.json` on the host and survives container rebuilds.
 
 ## Usage
 
 ### Projects
 - Click **+ project** to create a new project
-- Double-click project names to rename
-- Click the arrow to collapse/expand projects
-- Delete button (×) removes project and all tasks
+- Click a project name to rename it
+- Click the arrow to collapse/expand
+- × removes the project and all its tasks
 
 ### Tasks
-- Click **+ task** within a project to add tasks
-- Click the colored status dot to cycle through statuses
-- Double-click task text to edit
-- Include `(tracking: ABC123)` in task description to display tracking numbers
-- Delete button (×) removes individual tasks
+- Click **+ add task** to add tasks (Enter saves and keeps the form open for rapid entry)
+- Tasks are grouped: **Now** at top, **Later** below, done tasks hidden behind a toggle
+- Click anywhere on a task row to edit; click the status pill to change status inline
+- Drag the **≡** handle to reorder within a status group
+- **done** button on Now tasks marks them complete with a brief animation
+- × (visible on hover) deletes a task
 
-### Data Management
-- **Export** - Downloads JSON backup of all projects and tasks
-- **Import** - Restores from a previously exported JSON file
-- All data stored in browser localStorage (no server required)
-
-## Tracking Numbers
-
-For tasks involving shipments or deliveries, include tracking info in parentheses:
-
-```
-Waiting on LED strips (tracking: 1Z999AA10123456784)
-```
-
-The tracker will automatically format it as a badge with the tracking number.
-
-## Development Ideas
-
-Potential features to add:
-- Due dates and reminders
-- Task priorities
-- Multi-user support with server backend
-- Integration with existing project management tools
-- Mobile app version
-- Markdown support in task descriptions
-- Task dependencies
-- Time tracking
-- Labels/tags
+### Statuses
+| Pill | Meaning |
+|------|---------|
+| NOW | Active — work on this |
+| LATER | Backlog — do this eventually |
+| DONE | Complete — hidden by default |
 
 ## Technical Details
 
-- **Zero dependencies** - Uses React from CDN, no npm/build step required
-- **Single file** - Everything in one HTML file for easy deployment
-- **Offline-capable** - Works without internet after initial load
-- **Cross-browser** - Modern browsers only (Chrome, Firefox, Safari, Edge)
+- **Frontend** — React 18 via CDN, IBM Plex Mono, no build step
+- **Backend** — Node.js stdlib only (`http`, `fs`), no npm dependencies
+- **Storage** — atomic JSON file writes (`write tmp → rename`)
+- **Container** — `node:20-alpine`, port 3000 internal / 1234 external
 
 ## License
 
-MIT - do whatever you want with it
-
-## Author
-
-Built for managing homelab projects, media server maintenance, and DIY builds.
+MIT
